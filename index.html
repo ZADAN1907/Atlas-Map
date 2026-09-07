@@ -1333,7 +1333,18 @@ function renderSuggestions(items){
   suggestList.classList.add('show');
 }
 
-/* -------- Category quick search (Overpass) -------- */
+/* -------- Category quick search (Photon — açık kaynak, key'siz, ücretsiz OSM API) -------- */
+const PHOTON_OSM_TAG = {
+  restaurant:  'amenity:restaurant',
+  cafe:        'amenity:cafe',
+  pharmacy:    'amenity:pharmacy',
+  supermarket: 'shop:supermarket',
+  parking:     'amenity:parking',
+  fuel:        'amenity:fuel',
+  atm:         'amenity:atm',
+  hospital:    'amenity:hospital'
+};
+
 document.querySelectorAll('.cat-btn').forEach(btn=>{
   btn.addEventListener('click', ()=>{
     document.querySelectorAll('.cat-btn').forEach(b=>b.classList.remove('active'));
@@ -1343,77 +1354,61 @@ document.querySelectorAll('.cat-btn').forEach(btn=>{
 });
 
 async function runNearbySearch(type){
-  const filter = OVERPASS_QUERY[type];
+  const osmTag = PHOTON_OSM_TAG[type];
   const center = userPos || map.getCenter();
   const lat = center.lat, lng = center.lng;
-  const radiusSteps = [2500, 6000, 12000];
+  const radiusStepsKm = [2.5, 6, 12]; // km
 
   document.getElementById('results-hint').style.display = 'flex';
   document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-search"/></svg><span>Aranıyor...</span>`;
   document.getElementById('results-list').innerHTML = '';
 
-  function buildQuery(radius){
-    return `[out:json][timeout:25];(node${filter}(around:${radius},${lat},${lng});way${filter}(around:${radius},${lat},${lng}););out center 60;`;
-  }
-
-  async function callProxy(query, timeoutMs){
+  async function fetchPhoton(radiusKm){
     const ctrl = new AbortController();
-    const timer = setTimeout(()=>ctrl.abort(), timeoutMs);
+    const timer = setTimeout(()=>ctrl.abort(), 12000);
     try{
-      const res = await fetch('/api/overpass', {
-        method:'POST',
-        headers: { 'Content-Type':'application/json' },
-        body: JSON.stringify({ query }),
-        signal: ctrl.signal
-      });
+      const url = `https://photon.komoot.io/reverse?lat=${lat}&lon=${lng}&osm_tag=${encodeURIComponent(osmTag)}&radius=${radiusKm}&limit=25`;
+      const res = await fetch(url, { signal: ctrl.signal });
       clearTimeout(timer);
-      if(res.ok){
-        const data = await res.json();
-        if(data && Array.isArray(data.elements)) return data.elements;
-      }
+      if(!res.ok) return null;
+      const data = await res.json();
+      if(data && Array.isArray(data.features)) return data.features;
     }catch(err){ clearTimeout(timer); }
     return null;
   }
 
-  async function queryMirrors(radius){
-    const query = buildQuery(radius);
-    // Sunucu-taraflı proxy — tek yol bu, CORS'a tabi değil. Aynalar meşgulse
-    // birkaç kısa aralıkla tekrar dener (tarayıcıdan direkt deneme artık yok,
-    // çünkü mirror'ların çoğu tarayıcı isteklerini zaten reddediyor).
-    for(let attempt=0; attempt<3; attempt++){
-      if(attempt>0) await new Promise(r=>setTimeout(r, 1200));
-      const elements = await callProxy(query, 14000);
-      if(elements) return elements;
-    }
-    return null;
-  }
-
-  function toPlaces(elements, allowUnnamed){
-    return elements
-      .map(el=>{
-        const plat = el.lat || (el.center && el.center.lat);
-        const plng = el.lon || (el.center && el.center.lon);
-        if(!plat || !plng || !el.tags) return null;
-        const name = el.tags.name || (allowUnnamed ? `İsimsiz ${CATEGORY_LABEL[type] || ''}`.trim() : null);
+  function toPlaces(features, allowUnnamed){
+    return features
+      .map(f=>{
+        const p = f.properties || {};
+        const coords = f.geometry && f.geometry.coordinates;
+        if(!coords) return null;
+        const plng = coords[0], plat = coords[1];
+        const name = p.name || (allowUnnamed ? `İsimsiz ${CATEGORY_LABEL[type] || ''}`.trim() : null);
         if(!name) return null;
-        return { name, lat:plat, lng:plng, category:type, tags:el.tags, dist:haversine(lat,lng,plat,plng) };
+        const tags = {
+          name,
+          'addr:street': p.street, 'addr:housenumber': p.housenumber,
+          'addr:district': p.district, 'addr:suburb': p.suburb, 'addr:city': p.city
+        };
+        return { name, lat:plat, lng:plng, category:type, tags, dist:haversine(lat,lng,plat,plng) };
       })
       .filter(Boolean)
       .sort((a,b)=>a.dist-b.dist)
       .slice(0,20);
   }
 
-  let elements = null;
-  let usedRadius = radiusSteps[0];
+  let features = null;
+  let usedRadius = radiusStepsKm[0];
 
-  for(let i=0;i<radiusSteps.length;i++){
-    usedRadius = radiusSteps[i];
+  for(let i=0;i<radiusStepsKm.length;i++){
+    usedRadius = radiusStepsKm[i];
     if(i>0){
-      document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-search"/></svg><span>Yakında bulunamadı, alan genişletiliyor (${(usedRadius/1000).toFixed(0)} km)...</span>`;
+      document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-search"/></svg><span>Yakında bulunamadı, alan genişletiliyor (${usedRadius} km)...</span>`;
     }
-    elements = await queryMirrors(usedRadius);
-    if(elements === null) continue; // tüm aynalar başarısız oldu, bir sonraki yarıçapla tekrar dene
-    const named = toPlaces(elements, false);
+    features = await fetchPhoton(usedRadius);
+    if(features === null) continue;
+    const named = toPlaces(features, false);
     if(named.length){
       clearMarkers();
       named.forEach(p=>addMarker(p.lat, p.lng, p.name, '#F5A623'));
@@ -1422,9 +1417,8 @@ async function runNearbySearch(type){
     }
   }
 
-  // Son çare: isimli sonuç yoksa, isimsiz olanları da göster
-  if(elements && elements.length){
-    const unnamed = toPlaces(elements, true);
+  if(features && features.length){
+    const unnamed = toPlaces(features, true);
     if(unnamed.length){
       clearMarkers();
       unnamed.forEach(p=>addMarker(p.lat, p.lng, p.name, '#F5A623'));
@@ -1433,7 +1427,7 @@ async function runNearbySearch(type){
     }
   }
 
-  document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-pin"/></svg><span>${(usedRadius/1000).toFixed(0)} km içinde bu kategoride sonuç bulunamadı. Farklı bir bölgeye gidip tekrar dene.</span>`;
+  document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-pin"/></svg><span>${usedRadius} km içinde bu kategoride sonuç bulunamadı. Farklı bir bölgeye gidip tekrar dene.</span>`;
   clearMarkers();
 }
 
