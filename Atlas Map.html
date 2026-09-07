@@ -1,0 +1,1156 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Atlas Map — Yolunu Sen Çiz</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<style>
+  :root{
+    --bg:#0B1220; --bg-elev:#111B2E; --panel:#0F1829; --border:#1E293B;
+    --text:#E8ECF1; --text-dim:#8B98AC; --accent:#F5A623; --teal:#2DD4BF;
+    --danger:#E5484D; --radius:10px; --sidebar-width:380px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0;}
+  html,body{height:100%;}
+  body{font-family:'Inter',sans-serif;background:var(--bg);color:var(--text);overflow:hidden;}
+  body.resizing{ cursor:ew-resize; user-select:none; }
+  svg.icon{ width:16px; height:16px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex-shrink:0; }
+
+  .app{ display:grid; grid-template-columns:var(--sidebar-width) 1fr; height:100vh; height:100dvh; width:100vw; }
+
+  /* -------- Sidebar -------- */
+  .sidebar{ order:1; background:var(--panel); border-right:1px solid var(--border); display:flex; flex-direction:column; overflow:hidden; position:relative; z-index:20; }
+  .map-wrap{ order:2; }
+  .resizer{ position:absolute; top:0; right:-4px; width:8px; height:100%; cursor:ew-resize; z-index:25; }
+  .resizer::after{ content:""; position:absolute; top:0; left:3px; width:2px; height:100%; background:transparent; transition:background .15s ease; }
+  .resizer:hover::after, body.resizing .resizer::after{ background:var(--accent); }
+  .brand{ padding:20px 20px 14px; border-bottom:1px solid var(--border); flex-shrink:0; }
+  .brand-row{ display:flex; align-items:center; gap:10px; }
+  .logo-badge{ width:34px; height:34px; border-radius:9px; background:linear-gradient(145deg,var(--accent),#c97e12); display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+  .logo-badge svg{ width:19px; height:19px; stroke:#1a1200; fill:none; stroke-width:2; }
+  .brand h1{ font-family:'Space Grotesk',sans-serif; font-size:19px; font-weight:700; }
+  .brand p{ font-size:11.5px; color:var(--text-dim); margin-top:2px; font-family:'IBM Plex Mono',monospace; }
+
+  .search-block{ padding:16px 20px; border-bottom:1px solid var(--border); flex-shrink:0; position:relative; }
+  .search-box{ position:relative; display:flex; align-items:center; gap:8px; background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius); padding:0 12px; }
+  .search-box svg{ opacity:.6; }
+  #search-input{ flex:1; background:transparent; border:none; outline:none; color:var(--text); padding:11px 2px; font-size:14px; font-family:'Inter',sans-serif; }
+  #search-input::placeholder{ color:var(--text-dim); }
+  #search-spinner{ display:none; }
+  #search-spinner.show{ display:block; animation:spin 0.8s linear infinite; }
+  @keyframes spin{ to{ transform:rotate(360deg); } }
+
+  .suggest-list{ position:absolute; top:calc(100% + 4px); left:20px; right:20px; background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius); overflow:hidden; z-index:50; display:none; max-height:260px; overflow-y:auto; }
+  .suggest-list.show{ display:block; }
+  .suggest-item{ padding:10px 12px; font-size:12.5px; cursor:pointer; border-bottom:1px solid var(--border); display:flex; gap:8px; align-items:flex-start; }
+  .suggest-item:last-child{ border-bottom:none; }
+  .suggest-item:hover{ background:rgba(245,166,35,0.1); }
+  .suggest-item svg{ margin-top:2px; opacity:.55; }
+
+  .quick-cats{ display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .cat-btn{ display:flex; align-items:center; gap:6px; background:var(--bg-elev); border:1px solid var(--border); color:var(--text-dim); font-size:12px; padding:7px 11px; border-radius:20px; cursor:pointer; transition:all .15s ease; }
+  .cat-btn svg{ width:14px; height:14px; }
+  .cat-btn:hover{ border-color:var(--accent); color:var(--text); }
+  .cat-btn.active{ background:var(--accent); color:#1a1200; border-color:var(--accent); font-weight:600; }
+  .cat-btn.active svg{ stroke:#1a1200; }
+
+  .tabs{ display:flex; border-bottom:1px solid var(--border); flex-shrink:0; }
+  .tab{ flex:1; text-align:center; padding:12px 0; font-size:12px; font-weight:600; color:var(--text-dim); cursor:pointer; border-bottom:2px solid transparent; font-family:'IBM Plex Mono',monospace; letter-spacing:0.5px; }
+  .tab.active{ color:var(--accent); border-bottom-color:var(--accent); }
+
+  .panel{ flex:1; overflow-y:auto; padding:14px 20px 20px; }
+  .panel::-webkit-scrollbar{ width:6px; }
+  .panel::-webkit-scrollbar-thumb{ background:var(--border); border-radius:3px; }
+  .hint{ font-size:12.5px; color:var(--text-dim); line-height:1.6; padding:10px 0; display:flex; gap:10px; }
+  .hint svg{ flex-shrink:0; margin-top:2px; opacity:.5; }
+  .hint b{ color:var(--text); }
+
+  .route-inputs{ display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+  .route-field{ display:flex; align-items:center; gap:8px; background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius); padding:9px 10px; }
+  .route-field .dot{ width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .dot.origin{ background:var(--teal); } .dot.dest{ background:var(--accent); }
+  .route-field input{ flex:1; background:transparent; border:none; outline:none; color:var(--text); font-size:13px; }
+  .icon-btn{ background:none; border:none; color:var(--text-dim); cursor:pointer; padding:4px; display:flex; align-items:center; }
+  .icon-btn:hover{ color:var(--accent); }
+
+  .mode-row{ display:flex; gap:6px; margin-bottom:12px; }
+  .mode-btn{ flex:1; padding:10px 0; display:flex; align-items:center; justify-content:center; background:var(--bg-elev); border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+  .mode-btn svg{ width:18px; height:18px; }
+  .mode-btn.active{ border-color:var(--accent); background:rgba(245,166,35,0.12); }
+  .mode-btn.active svg{ stroke:var(--accent); }
+
+  .btn-primary{ width:100%; background:var(--accent); color:#1a1200; border:none; font-weight:700; font-size:13.5px; padding:11px 0; border-radius:var(--radius); cursor:pointer; font-family:'Space Grotesk',sans-serif; display:flex; align-items:center; justify-content:center; gap:8px; }
+  .btn-primary:hover{ filter:brightness(1.08); }
+  .btn-primary svg{ stroke:#1a1200; width:16px; height:16px; }
+
+  .route-summary{ margin-top:14px; background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius); padding:14px; display:none; }
+  .route-summary.show{ display:block; }
+  .route-summary .big{ font-family:'Space Grotesk',sans-serif; font-size:22px; font-weight:700; color:var(--accent); }
+  .route-summary .sub{ font-size:11.5px; color:var(--text-dim); margin-top:2px; font-family:'IBM Plex Mono',monospace; }
+
+  .place-card{ background:var(--bg-elev); border:1px solid var(--border); border-radius:var(--radius); padding:12px 14px; margin-bottom:8px; cursor:default; transition:border-color .15s ease; }
+  .place-card:hover{ border-color:var(--teal); }
+  .place-card .name{ font-size:14px; font-weight:600; }
+  .place-card .addr{ font-size:11.5px; color:var(--text-dim); margin-top:3px; line-height:1.4; }
+  .place-card .meta{ display:flex; align-items:center; gap:8px; margin-top:8px; flex-wrap:wrap; }
+  .tag-chip{ font-size:10.5px; font-family:'IBM Plex Mono',monospace; background:var(--panel); border:1px solid var(--border); color:var(--text-dim); padding:3px 8px; border-radius:20px; }
+  .card-actions{ display:flex; gap:8px; margin-top:10px; }
+  .mini-btn{ font-size:11px; font-family:'IBM Plex Mono',monospace; background:transparent; border:1px solid var(--border); color:var(--text-dim); padding:5px 9px; border-radius:6px; cursor:pointer; display:flex; align-items:center; gap:5px; }
+  .mini-btn svg{ width:12px; height:12px; }
+  .mini-btn:hover{ border-color:var(--accent); color:var(--text); }
+  .fav-empty{ text-align:center; color:var(--text-dim); font-size:13px; padding:30px 10px; }
+
+  /* -------- Map -------- */
+  .map-wrap{ position:relative; overflow:hidden; }
+  #map{ width:100%; height:100%; background:var(--bg); transform-origin:50% 50%; }
+  /* Navigasyon sırasında: harita, gidiş yönü hep "yukarı" bakacak şekilde döner.
+     Köşelerde boşluk kalmaması için harita 2 katı büyütülüp ortalanır, sonra döndürülür. */
+  .map-wrap.nav-rotate #map{
+    position:absolute; top:-50%; left:-50%; width:200%; height:200%;
+    transform:rotate(var(--map-bearing, 0deg));
+    transition:transform .35s linear;
+  }
+  .leaflet-control-attribution{ background:rgba(15,24,41,0.75) !important; color:var(--text-dim) !important; font-size:10px !important; }
+  .leaflet-control-attribution a{ color:var(--teal) !important; }
+
+  .map-controls{ position:absolute; right:16px; bottom:26px; display:flex; flex-direction:column; gap:10px; z-index:400; }
+  .fab{ width:44px; height:44px; background:var(--panel); border:1px solid var(--border); border-radius:50%; display:flex; align-items:center; justify-content:center; cursor:pointer; color:var(--text); box-shadow:0 4px 14px rgba(0,0,0,.4); }
+  .fab svg{ width:19px; height:19px; }
+  .fab:hover{ border-color:var(--accent); }
+
+  .coord-readout{ position:absolute; left:16px; bottom:16px; background:rgba(15,24,41,0.88); border:1px solid var(--border); color:var(--text-dim); font-family:'IBM Plex Mono',monospace; font-size:11px; padding:7px 11px; border-radius:8px; z-index:400; }
+  .coord-readout b{ color:var(--teal); }
+
+  .toast{ position:fixed; left:50%; bottom:24px; transform:translateX(-50%); background:var(--panel); border:1px solid var(--border); padding:10px 18px; border-radius:8px; font-size:13px; z-index:900; display:none; }
+  .toast.show{ display:block; }
+
+  .user-dot{ width:16px; height:16px; border-radius:50%; background:var(--teal); border:3px solid #0B1220; box-shadow:0 0 0 3px rgba(45,212,191,0.35); }
+  .place-pin{ width:26px; height:34px; }
+
+  /* -------- Navigation banner -------- */
+  .nav-banner{
+    position:absolute; top:16px; left:16px; right:16px;
+    background:rgba(15,24,41,0.95);
+    border:1px solid var(--border);
+    border-radius:14px;
+    padding:14px 16px;
+    z-index:500;
+    display:none;
+    box-shadow:0 8px 24px rgba(0,0,0,.45);
+  }
+  .nav-banner.show{ display:block; }
+  .nav-banner-top{ display:flex; align-items:center; gap:14px; }
+  .nav-maneuver-icon{ width:46px; height:46px; border-radius:12px; background:var(--accent); display:flex; align-items:center; justify-content:center; flex-shrink:0; }
+  .nav-maneuver-icon svg{ width:26px; height:26px; stroke:#1a1200; stroke-width:2.2; }
+  .nav-text{ flex:1; min-width:0; }
+  .nav-instruction{ font-family:'Space Grotesk',sans-serif; font-size:15px; font-weight:600; line-height:1.3; }
+  .nav-distance{ font-size:12px; color:var(--teal); font-family:'IBM Plex Mono',monospace; margin-top:2px; }
+  .nav-stop-btn{ background:var(--bg-elev); border:1px solid var(--border); border-radius:10px; width:38px; height:38px; display:flex; align-items:center; justify-content:center; cursor:pointer; color:var(--danger); flex-shrink:0; }
+  .nav-stop-btn:hover{ border-color:var(--danger); }
+  .nav-stop-btn svg{ width:16px; height:16px; }
+  .nav-progress{ display:flex; justify-content:space-between; margin-top:10px; padding-top:10px; border-top:1px solid var(--border); font-size:11px; color:var(--text-dim); font-family:'IBM Plex Mono',monospace; }
+  .nav-progress b{ color:var(--text); }
+
+  .start-journey-btn{ margin-top:10px; background:var(--teal); color:#06201c; }
+  .start-journey-btn svg{ stroke:#06201c; }
+
+  /* -------- Mobile toggle -------- */
+  .sidebar-toggle{ display:none; }
+  .hamburger-btn{ display:none; }
+  .sidebar-backdrop{ display:none; }
+  .sidebar-close-btn{ display:none; }
+
+  @media (max-width: 820px){
+    .app{ grid-template-columns:1fr; grid-template-rows:1fr; }
+    .resizer{ display:none; }
+    .map-wrap{ order:1; }
+    .sidebar-toggle{ display:none !important; }
+
+    .hamburger-btn{
+      display:flex; position:absolute; top:14px; left:14px; z-index:800;
+    }
+
+    .sidebar{
+      order:2; position:fixed; top:0; left:0; height:100vh; height:100dvh; max-height:none;
+      width:82vw; max-width:340px; border-right:1px solid var(--border); border-top:none;
+      transform:translateX(-100%); transition:transform .25s ease; z-index:800;
+      box-shadow:8px 0 30px rgba(0,0,0,.45);
+    }
+    .sidebar.mobile-open{ transform:translateX(0); }
+
+    .sidebar-close-btn{
+      display:flex; position:absolute; top:16px; right:16px; z-index:5;
+      width:32px; height:32px; border-radius:8px; background:var(--bg-elev); border:1px solid var(--border);
+      color:var(--text-dim); align-items:center; justify-content:center; cursor:pointer;
+    }
+    .sidebar-close-btn:hover{ color:var(--text); border-color:var(--accent); }
+
+    .sidebar-backdrop{
+      display:none; position:fixed; inset:0; background:rgba(0,0,0,.5); z-index:700;
+    }
+    .sidebar-backdrop.show{ display:block; }
+
+    .card-actions{ flex-wrap:wrap; }
+    .mini-btn{ flex:1 1 auto; min-width:88px; justify-content:center; white-space:nowrap; }
+  }
+</style>
+</head>
+<body>
+
+<!-- SVG sprite: tüm ikonlar burada tanımlı -->
+<svg style="display:none">
+  <symbol id="icon-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M16 8l-2.5 6.5L8 17l2.5-6.5z"/></symbol>
+  <symbol id="icon-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.8-3.8"/></symbol>
+  <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 22s7-7.4 7-12.5A7 7 0 0 0 5 9.5C5 14.6 12 22 12 22z"/><circle cx="12" cy="9.5" r="2.4"/></symbol>
+  <symbol id="icon-restaurant" viewBox="0 0 24 24"><path d="M6 3v8M4 3v5a2 2 0 0 0 4 0V3M9 3v18M9 12h0M15 3c-1.3 0-2 1.6-2 4s.7 5 2 5v10"/></symbol>
+  <symbol id="icon-cafe" viewBox="0 0 24 24"><path d="M4 9h13v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9z"/><path d="M17 10h1.5a2.5 2.5 0 0 1 0 5H17"/><path d="M7 3c0 1-1 1-1 2s1 1 1 2M11 3c0 1-1 1-1 2s1 1 1 2"/></symbol>
+  <symbol id="icon-pharmacy" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M12 8v8M8 12h8"/></symbol>
+  <symbol id="icon-market" viewBox="0 0 24 24"><path d="M4 8h16l-1.5 11a2 2 0 0 1-2 1.8H7.5a2 2 0 0 1-2-1.8z"/><path d="M8 8V6a4 4 0 0 1 8 0v2"/></symbol>
+  <symbol id="icon-parking" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 16V7h3.5a3 3 0 0 1 0 6H9"/></symbol>
+  <symbol id="icon-fuel" viewBox="0 0 24 24"><path d="M4 21V6a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v15M4 21h10M4 11h10"/><path d="M16 8l2.5 2v6a1.5 1.5 0 0 0 3 0V9.5L19 6"/></symbol>
+  <symbol id="icon-atm" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="14" rx="2"/><path d="M2 10h20M6 15h4"/></symbol>
+  <symbol id="icon-hospital" viewBox="0 0 24 24"><path d="M9 21V15a3 3 0 0 1 6 0v6M4 21h16M6 21V9l6-5 6 5v12"/></symbol>
+  <symbol id="icon-locate" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></symbol>
+  <symbol id="icon-zoom-in" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="icon-zoom-out" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+  <symbol id="icon-star" viewBox="0 0 24 24"><path d="M12 2l3 6.5 7 .9-5 5 1.2 7-6.2-3.5-6.2 3.5 1.2-7-5-5 7-.9z"/></symbol>
+  <symbol id="icon-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="2"/><circle cx="18" cy="5" r="2"/><path d="M6 17c6 0 4-10 10-10"/></symbol>
+  <symbol id="icon-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="icon-car" viewBox="0 0 24 24"><path d="M3 13l1.5-5A2 2 0 0 1 6.4 6.5h11.2A2 2 0 0 1 19.5 8l1.5 5"/><rect x="2" y="13" width="20" height="6" rx="2"/><circle cx="7" cy="19" r="1.6"/><circle cx="17" cy="19" r="1.6"/></symbol>
+  <symbol id="icon-walk" viewBox="0 0 24 24"><circle cx="13" cy="4" r="1.8"/><path d="M10 22l1.5-6L9 13l1-5 4 1 3 4M9 13l-3 2M13 16l4 2"/></symbol>
+  <symbol id="icon-bike" viewBox="0 0 24 24"><circle cx="6" cy="17" r="3.2"/><circle cx="18" cy="17" r="3.2"/><path d="M6 17l4-9h4l3 6M10 8h3M13 17H9l3-6"/></symbol>
+  <symbol id="icon-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="icon-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="icon-external" viewBox="0 0 24 24"><path d="M14 5h5v5M19 5l-8 8M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"/></symbol>
+  <symbol id="icon-play" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></symbol>
+  <symbol id="icon-stop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/></symbol>
+  <symbol id="icon-volume" viewBox="0 0 24 24"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 8a5 5 0 0 1 0 8M20 5a9 9 0 0 1 0 14"/></symbol>
+  <symbol id="icon-arrow-straight" viewBox="0 0 24 24"><path d="M12 20V4M6 10l6-6 6 6"/></symbol>
+  <symbol id="icon-arrow-left" viewBox="0 0 24 24"><path d="M20 12H6M4 12l6-6M4 12l6 6"/></symbol>
+  <symbol id="icon-arrow-right" viewBox="0 0 24 24"><path d="M4 12h14M14 6l6 6-6 6"/></symbol>
+  <symbol id="icon-arrow-slight-left" viewBox="0 0 24 24"><path d="M20 18c0-8-6-10-11-10M4 12l5-4M4 12l5 4"/></symbol>
+  <symbol id="icon-arrow-slight-right" viewBox="0 0 24 24"><path d="M4 18c0-8 6-10 11-10M20 12l-5-4M20 12l-5 4"/></symbol>
+  <symbol id="icon-arrow-sharp-left" viewBox="0 0 24 24"><path d="M19 19L7 8M7 8H4M7 8v3"/></symbol>
+  <symbol id="icon-arrow-sharp-right" viewBox="0 0 24 24"><path d="M5 19L17 8M17 8h3M17 8v3"/></symbol>
+  <symbol id="icon-arrow-uturn" viewBox="0 0 24 24"><path d="M9 5v6a5 5 0 0 0 10 0V9M9 5L5 9M9 5l4 4"/></symbol>
+  <symbol id="icon-flag" viewBox="0 0 24 24"><path d="M6 21V4"/><path d="M6 4h12l-3 4 3 4H6"/></symbol>
+  <symbol id="icon-roundabout" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 2v5M22 12h-5"/></symbol>
+</svg>
+
+<div class="toast" id="toast"></div>
+
+<div class="sidebar-backdrop" id="sidebar-backdrop"></div>
+<div class="app">
+  <div class="map-wrap">
+    <div id="map"></div>
+    <div class="sidebar-toggle fab" id="sidebar-toggle-btn"><svg class="icon"><use href="#icon-chevron-down"/></svg></div>
+    <div class="hamburger-btn fab" id="hamburger-btn"><svg class="icon"><use href="#icon-menu"/></svg></div>
+    <div class="map-controls">
+      <div class="fab" id="locate-btn" title="Konumumu bul"><svg class="icon"><use href="#icon-locate"/></svg></div>
+      <div class="fab" id="zoom-in-btn" title="Yakınlaştır"><svg class="icon"><use href="#icon-zoom-in"/></svg></div>
+      <div class="fab" id="zoom-out-btn" title="Uzaklaştır"><svg class="icon"><use href="#icon-zoom-out"/></svg></div>
+    </div>
+    <div class="coord-readout" id="coord-readout">LAT <b>—</b> · LNG <b>—</b></div>
+
+    <div class="nav-banner" id="nav-banner">
+      <div class="nav-banner-top">
+        <div class="nav-maneuver-icon"><svg class="icon" id="nav-maneuver-svg"><use href="#icon-arrow-straight"/></svg></div>
+        <div class="nav-text">
+          <div class="nav-instruction" id="nav-instruction">—</div>
+          <div class="nav-distance" id="nav-distance">—</div>
+        </div>
+        <div class="nav-stop-btn" id="nav-stop-btn" title="Yolculuğu bitir"><svg class="icon"><use href="#icon-stop"/></svg></div>
+      </div>
+      <div class="nav-progress">
+        <span>Kalan mesafe: <b id="nav-remaining-dist">—</b></span>
+        <span>Tahmini süre: <b id="nav-remaining-time">—</b></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="sidebar" id="sidebar">
+    <div class="resizer" id="resizer" title="Sürükleyerek genişliği ayarla"></div>
+    <div class="sidebar-close-btn" id="sidebar-close-btn"><svg class="icon" viewBox="0 0 24 24" style="stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;"><path d="M6 6l12 12M18 6L6 18"/></svg></div>
+    <div class="brand">
+      <div class="brand-row">
+        <div class="logo-badge"><svg viewBox="0 0 24 24"><use href="#icon-compass"/></svg></div>
+        <div>
+          <h1>Atlas Map</h1>
+        </div>
+      </div>
+    </div>
+
+    <div class="search-block">
+      <div class="search-box">
+        <svg class="icon"><use href="#icon-search"/></svg>
+        <input id="search-input" type="text" placeholder="Yer, adres veya işletme ara..." autocomplete="off">
+        <svg class="icon" id="search-spinner"><use href="#icon-locate"/></svg>
+      </div>
+      <div class="suggest-list" id="suggest-list"></div>
+      <div class="quick-cats" id="quick-cats">
+        <div class="cat-btn" data-type="restaurant"><svg class="icon"><use href="#icon-restaurant"/></svg><span>Restoran</span></div>
+        <div class="cat-btn" data-type="cafe"><svg class="icon"><use href="#icon-cafe"/></svg><span>Kafe</span></div>
+        <div class="cat-btn" data-type="pharmacy"><svg class="icon"><use href="#icon-pharmacy"/></svg><span>Eczane</span></div>
+        <div class="cat-btn" data-type="supermarket"><svg class="icon"><use href="#icon-market"/></svg><span>Market</span></div>
+        <div class="cat-btn" data-type="parking"><svg class="icon"><use href="#icon-parking"/></svg><span>Otopark</span></div>
+        <div class="cat-btn" data-type="fuel"><svg class="icon"><use href="#icon-fuel"/></svg><span>Benzinlik</span></div>
+        <div class="cat-btn" data-type="atm"><svg class="icon"><use href="#icon-atm"/></svg><span>ATM</span></div>
+        <div class="cat-btn" data-type="hospital"><svg class="icon"><use href="#icon-hospital"/></svg><span>Hastane</span></div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <div class="tab active" data-tab="results">SONUÇLAR</div>
+      <div class="tab" data-tab="route">ROTA</div>
+      <div class="tab" data-tab="favs">FAVORİLER</div>
+    </div>
+
+    <div class="panel" id="panel-results">
+      <div class="hint" id="results-hint">
+        <svg class="icon"><use href="#icon-pin"/></svg>
+        <span>Bir yer arayın ya da yukarıdan bir <b>kategori</b> seçin — haritanın merkezine en yakın gerçek OpenStreetMap sonuçları burada listelenecek.</span>
+      </div>
+      <div id="results-list"></div>
+    </div>
+
+    <div class="panel" id="panel-route" style="display:none;">
+      <div class="route-inputs">
+        <div class="route-field">
+          <div class="dot origin"></div>
+          <input id="route-origin" type="text" placeholder="Başlangıç (boşsa: mevcut konum)">
+        </div>
+        <div class="route-field">
+          <div class="dot dest"></div>
+          <input id="route-dest" type="text" placeholder="Varış noktası">
+          <button class="icon-btn" id="use-selected-place" title="Seçili yeri kullan"><svg class="icon"><use href="#icon-pin"/></svg></button>
+        </div>
+      </div>
+      <div class="mode-row">
+        <div class="mode-btn active" data-mode="car" title="Araba"><svg class="icon"><use href="#icon-car"/></svg></div>
+        <div class="mode-btn" data-mode="foot" title="Yürüyüş"><svg class="icon"><use href="#icon-walk"/></svg></div>
+        <div class="mode-btn" data-mode="bike" title="Bisiklet"><svg class="icon"><use href="#icon-bike"/></svg></div>
+      </div>
+      <button class="btn-primary" id="calc-route-btn"><svg class="icon"><use href="#icon-route"/></svg>Rota Hesapla</button>
+      <div class="route-summary" id="route-summary">
+        <div class="big" id="route-duration">—</div>
+        <div class="sub" id="route-distance">—</div>
+        <button class="btn-primary start-journey-btn" id="start-journey-btn">
+          <svg class="icon"><use href="#icon-play"/></svg>Yolculuğu Başlat
+        </button>
+      </div>
+    </div>
+
+    <div class="panel" id="panel-favs" style="display:none;">
+      <div id="favs-list"></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+/* ===================== Atlas Map — açık kaynak ===================== */
+const FAV_KEY = 'atlas_map_favs';
+const NOMINATIM = 'https://nominatim.openstreetmap.org';
+const OVERPASS_MIRRORS = [
+  'https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.openstreetmap.ru/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter'
+];
+const ROUTERS = {
+  car:  { url: 'https://routing.openstreetmap.de/routed-car/route/v1/driving/' },
+  foot: { url: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot/' },
+  bike: { url: 'https://routing.openstreetmap.de/routed-bike/route/v1/bike/' }
+};
+const OVERPASS_QUERY = {
+  restaurant:   '["amenity"="restaurant"]',
+  cafe:         '["amenity"="cafe"]',
+  pharmacy:     '["amenity"="pharmacy"]',
+  supermarket:  '["shop"="supermarket"]',
+  parking:      '["amenity"="parking"]',
+  fuel:         '["amenity"="fuel"]',
+  atm:          '["amenity"="atm"]',
+  hospital:     '["amenity"="hospital"]'
+};
+const CATEGORY_LABEL = {
+  restaurant:'Restoran', cafe:'Kafe', pharmacy:'Eczane', supermarket:'Market',
+  parking:'Otopark', fuel:'Benzinlik', atm:'ATM', hospital:'Hastane'
+};
+
+let map, userPos = null, markers = [], userMarker = null, routeLine = null;
+let selectedPlaceForRoute = null;
+let currentMode = 'car';
+let searchDebounce = null;
+
+/* -------- Navigasyon: rota eşleme (map-matching) ve yön (bearing) durumu -------- */
+let routeCoordsFull = [];   // [[lat,lng], ...] tam rota geometrisi
+let routeCumDist = [];      // her nokta için başlangıçtan itibaren kümülatif mesafe (metre)
+let routeTotalDist = 0;     // metre
+let routeTotalDuration = 0; // saniye
+let lastMatchedIdx = 0;     // araç şu an rota üzerinde hangi segmentte
+let lastHeading = 0;        // son bilinen yön (derece)
+let announcedFlags = {};    // sesli uyarıların tekrar tekrarlanmaması için
+
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  setTimeout(()=>t.classList.remove('show'), 2600);
+}
+
+function haversine(lat1, lon1, lat2, lon2){
+  const R = 6371;
+  const dLat = (lat2-lat1) * Math.PI/180;
+  const dLon = (lon2-lon1) * Math.PI/180;
+  const a = Math.sin(dLat/2)**2 + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+}
+
+/* -------- İki nokta arası yön (bearing), 0-360 derece -------- */
+function bearingBetween(lat1, lon1, lat2, lon2){
+  const φ1 = lat1*Math.PI/180, φ2 = lat2*Math.PI/180;
+  const λ1 = lon1*Math.PI/180, λ2 = lon2*Math.PI/180;
+  const y = Math.sin(λ2-λ1)*Math.cos(φ2);
+  const x = Math.cos(φ1)*Math.sin(φ2) - Math.sin(φ1)*Math.cos(φ2)*Math.cos(λ2-λ1);
+  return (Math.atan2(y, x)*180/Math.PI + 360) % 360;
+}
+
+/* -------- İki açı arasında en kısa yoldan yumuşak geçiş (titremeyi azaltır) -------- */
+function smoothAngle(newAngle, oldAngle, alpha){
+  if(oldAngle === null || oldAngle === undefined) return newAngle;
+  let diff = ((newAngle - oldAngle + 540) % 360) - 180;
+  return (oldAngle + alpha*diff + 360) % 360;
+}
+
+/* -------- Rota noktalarının kümülatif mesafe dizisini (metre) oluştur -------- */
+function buildCumDist(coordsArr){
+  const cum = [0];
+  for(let i=1;i<coordsArr.length;i++){
+    const d = haversine(coordsArr[i-1][0], coordsArr[i-1][1], coordsArr[i][0], coordsArr[i][1]) * 1000;
+    cum.push(cum[i-1] + d);
+  }
+  return cum;
+}
+
+/* -------- Bir noktayı bir doğru parçası üzerine izdüşürür (yerel düzlem yaklaşıklığı, kısa mesafeler için yeterince hassas) -------- */
+function projectPointOnSegment(plat, plng, alat, alng, blat, blng){
+  const R = 6371000, rad = Math.PI/180;
+  const refLat = alat*rad;
+  const toXY = (lat,lng)=>({ x:(lng*rad - alng*rad)*Math.cos(refLat)*R, y:(lat*rad - alat*rad)*R });
+  const A = {x:0,y:0}, B = toXY(blat,blng), P = toXY(plat,plng);
+  const ABx = B.x-A.x, ABy = B.y-A.y;
+  const len2 = (ABx*ABx + ABy*ABy) || 1e-9;
+  let t = ((P.x-A.x)*ABx + (P.y-A.y)*ABy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  const dx = P.x-(A.x+ABx*t), dy = P.y-(A.y+ABy*t);
+  return { dist: Math.sqrt(dx*dx+dy*dy), segFrac:t };
+}
+
+/* -------- Mevcut konumu rota çizgisi üzerine eşler: hangi segmentte olduğumuzu ve
+   başlangıçtan itibaren kat edilen kümülatif mesafeyi hassas biçimde bulur -------- */
+function matchToRoute(lat, lng){
+  if(routeCoordsFull.length < 2) return null;
+  const windowStart = lastMatchedIdx === 0 ? 0 : Math.max(0, lastMatchedIdx - 3);
+  const windowEnd = Math.min(routeCoordsFull.length - 2, lastMatchedIdx + 500);
+  let bestDist = Infinity, bestIdx = lastMatchedIdx, bestCum = routeCumDist[lastMatchedIdx] || 0;
+  for(let i=windowStart; i<=windowEnd; i++){
+    const a = routeCoordsFull[i], b = routeCoordsFull[i+1];
+    const r = projectPointOnSegment(lat, lng, a[0], a[1], b[0], b[1]);
+    if(r.dist < bestDist){
+      bestDist = r.dist; bestIdx = i;
+      bestCum = routeCumDist[i] + r.segFrac * (routeCumDist[i+1]-routeCumDist[i]);
+    }
+  }
+  // Rotadan çok saptıysa (ör. yolculuk yeni başladı) tüm rotada ara
+  if(bestDist > 150 && (windowStart > 0 || windowEnd < routeCoordsFull.length - 2)){
+    for(let i=0; i<=routeCoordsFull.length-2; i++){
+      const a = routeCoordsFull[i], b = routeCoordsFull[i+1];
+      const r = projectPointOnSegment(lat, lng, a[0], a[1], b[0], b[1]);
+      if(r.dist < bestDist){
+        bestDist = r.dist; bestIdx = i;
+        bestCum = routeCumDist[i] + r.segFrac * (routeCumDist[i+1]-routeCumDist[i]);
+      }
+    }
+  }
+  return { idx: bestIdx, cumDist: bestCum, offRouteMeters: bestDist };
+}
+
+/* -------- Map init -------- */
+function initMap(){
+  map = L.map('map', { zoomControl:false, attributionControl:false }).setView([39.9334, 32.8597], 13);
+
+  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> katkıda bulunanlar &copy; <a href="https://carto.com/attributions">CARTO</a>',
+    subdomains: 'abcd',
+    maxZoom: 20
+  }).addTo(map);
+
+  map.on('move', updateCoordReadout);
+  updateCoordReadout();
+  tryLocateUser(true);
+  renderFavs();
+}
+
+function updateCoordReadout(){
+  const c = map.getCenter();
+  document.getElementById('coord-readout').innerHTML = `LAT <b>${c.lat.toFixed(5)}</b> · LNG <b>${c.lng.toFixed(5)}</b>`;
+}
+
+function placePinIcon(color){
+  return L.divIcon({
+    className: '',
+    html: `<svg class="place-pin" viewBox="0 0 24 24" fill="${color}" stroke="#0B1220" stroke-width="1.4"><path d="M12 22s7-7.4 7-12.5A7 7 0 0 0 5 9.5C5 14.6 12 22 12 22z"/><circle cx="12" cy="9.5" r="2.6" fill="#0B1220"/></svg>`,
+    iconSize: [26,34], iconAnchor: [13,34]
+  });
+}
+
+/* -------- Geolocation -------- */
+function tryLocateUser(silent){
+  if(!navigator.geolocation){ if(!silent) toast('Tarayıcın konum servisini desteklemiyor.'); return; }
+  navigator.geolocation.getCurrentPosition(
+    (pos)=>{
+      userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+      map.setView([userPos.lat, userPos.lng], 15);
+      if(userMarker) map.removeLayer(userMarker);
+      userMarker = L.marker([userPos.lat, userPos.lng], {
+        icon: L.divIcon({ className:'', html:'<div class="user-dot"></div>', iconSize:[16,16], iconAnchor:[8,8] })
+      }).addTo(map).bindPopup('Buradasın');
+    },
+    ()=>{ if(!silent) toast('Konum alınamadı — tarayıcı izinlerini kontrol et.'); }
+  );
+}
+document.getElementById('locate-btn').addEventListener('click', ()=>tryLocateUser(false));
+document.getElementById('zoom-in-btn').addEventListener('click', ()=>map.zoomIn());
+document.getElementById('zoom-out-btn').addEventListener('click', ()=>map.zoomOut());
+
+/* -------- Mobile hamburger drawer -------- */
+function openMobileSidebar(){
+  document.getElementById('sidebar').classList.add('mobile-open');
+  document.getElementById('sidebar-backdrop').classList.add('show');
+  document.getElementById('hamburger-btn').style.display = 'none';
+}
+function closeMobileSidebar(){
+  document.getElementById('sidebar').classList.remove('mobile-open');
+  document.getElementById('sidebar-backdrop').classList.remove('show');
+  document.getElementById('hamburger-btn').style.display = '';
+}
+document.getElementById('hamburger-btn').addEventListener('click', openMobileSidebar);
+document.getElementById('sidebar-close-btn').addEventListener('click', closeMobileSidebar);
+document.getElementById('sidebar-backdrop').addEventListener('click', closeMobileSidebar);
+
+/* -------- Legacy sidebar toggle (desktop no-op, kept for safety) -------- */
+document.getElementById('sidebar-toggle-btn').addEventListener('click', ()=>{
+  document.getElementById('sidebar').classList.toggle('collapsed');
+});
+
+/* -------- Tabs -------- */
+document.querySelectorAll('.tab').forEach(tab=>{
+  tab.addEventListener('click', ()=>{
+    document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
+    tab.classList.add('active');
+    const target = tab.dataset.tab;
+    document.getElementById('panel-results').style.display = target==='results' ? 'block':'none';
+    document.getElementById('panel-route').style.display = target==='route' ? 'block':'none';
+    document.getElementById('panel-favs').style.display = target==='favs' ? 'block':'none';
+    if(target==='favs') renderFavs();
+  });
+});
+
+/* -------- Markers -------- */
+function clearMarkers(){ markers.forEach(m=>map.removeLayer(m)); markers = []; }
+function addMarker(lat, lng, title, color){
+  const m = L.marker([lat,lng], { icon: placePinIcon(color) }).addTo(map);
+  if(title) m.bindPopup(title);
+  markers.push(m);
+  return m;
+}
+
+/* -------- Nominatim search (autocomplete) -------- */
+const searchInput = document.getElementById('search-input');
+const suggestList = document.getElementById('suggest-list');
+
+searchInput.addEventListener('input', ()=>{
+  clearTimeout(searchDebounce);
+  const q = searchInput.value.trim();
+  if(q.length < 3){ suggestList.classList.remove('show'); return; }
+  document.getElementById('search-spinner').classList.add('show');
+  searchDebounce = setTimeout(()=>fetchSuggestions(q), 420);
+});
+
+document.addEventListener('click', (e)=>{
+  if(!e.target.closest('.search-block')) suggestList.classList.remove('show');
+});
+
+async function fetchSuggestions(q){
+  try{
+    const c = map.getCenter();
+    const url = `${NOMINATIM}/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=6&addressdetails=1&viewbox=${c.lng-0.6},${c.lat+0.6},${c.lng+0.6},${c.lat-0.6}&bounded=0`;
+    const res = await fetch(url, { headers: { 'Accept-Language':'tr' } });
+    const data = await res.json();
+    renderSuggestions(data);
+  }catch(err){
+    toast('Arama servisine ulaşılamadı.');
+  }finally{
+    document.getElementById('search-spinner').classList.remove('show');
+  }
+}
+
+function renderSuggestions(items){
+  if(!items.length){ suggestList.classList.remove('show'); return; }
+  suggestList.innerHTML = '';
+  items.forEach(item=>{
+    const row = document.createElement('div');
+    row.className = 'suggest-item';
+    row.innerHTML = `<svg class="icon"><use href="#icon-pin"/></svg><span>${item.display_name}</span>`;
+    row.addEventListener('click', ()=>{
+      const lat = parseFloat(item.lat), lng = parseFloat(item.lon);
+      clearMarkers();
+      map.setView([lat,lng], 16);
+      addMarker(lat, lng, item.display_name, '#F5A623');
+      selectedPlaceForRoute = { name:item.display_name, lat, lng };
+      searchInput.value = item.display_name;
+      suggestList.classList.remove('show');
+      document.querySelectorAll('.cat-btn').forEach(b=>b.classList.remove('active'));
+      renderResultsList([{
+        name: item.display_name.split(',')[0],
+        addr: item.display_name,
+        lat, lng, category: item.type || 'Konum', tags:{}
+      }]);
+      document.querySelector('.tab[data-tab="results"]').click();
+    });
+    suggestList.appendChild(row);
+  });
+  suggestList.classList.add('show');
+}
+
+/* -------- Category quick search (Overpass) -------- */
+document.querySelectorAll('.cat-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.cat-btn').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    runNearbySearch(btn.dataset.type);
+  });
+});
+
+async function runNearbySearch(type){
+  const filter = OVERPASS_QUERY[type];
+  const center = userPos || map.getCenter();
+  const lat = center.lat, lng = center.lng;
+  const radiusSteps = [2500, 6000, 12000];
+
+  document.getElementById('results-hint').style.display = 'flex';
+  document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-search"/></svg><span>Aranıyor...</span>`;
+  document.getElementById('results-list').innerHTML = '';
+
+  function buildQuery(radius){
+    return `[out:json][timeout:25];(node${filter}(around:${radius},${lat},${lng});way${filter}(around:${radius},${lat},${lng}););out center 60;`;
+  }
+
+  async function queryMirrors(radius){
+    const query = buildQuery(radius);
+    for(const base of OVERPASS_MIRRORS){
+      try{
+        const res = await fetch(base, { method:'POST', body:'data=' + encodeURIComponent(query) });
+        if(!res.ok) continue;
+        const data = await res.json();
+        if(data && Array.isArray(data.elements)) return data.elements;
+      }catch(err){ /* bu ayna yanıt vermedi, sıradakine geç */ }
+    }
+    return null;
+  }
+
+  function toPlaces(elements, allowUnnamed){
+    return elements
+      .map(el=>{
+        const plat = el.lat || (el.center && el.center.lat);
+        const plng = el.lon || (el.center && el.center.lon);
+        if(!plat || !plng || !el.tags) return null;
+        const name = el.tags.name || (allowUnnamed ? `İsimsiz ${CATEGORY_LABEL[type] || ''}`.trim() : null);
+        if(!name) return null;
+        return { name, lat:plat, lng:plng, category:type, tags:el.tags, dist:haversine(lat,lng,plat,plng) };
+      })
+      .filter(Boolean)
+      .sort((a,b)=>a.dist-b.dist)
+      .slice(0,20);
+  }
+
+  let elements = null;
+  let usedRadius = radiusSteps[0];
+
+  for(let i=0;i<radiusSteps.length;i++){
+    usedRadius = radiusSteps[i];
+    if(i>0){
+      document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-search"/></svg><span>Yakında bulunamadı, alan genişletiliyor (${(usedRadius/1000).toFixed(0)} km)...</span>`;
+    }
+    elements = await queryMirrors(usedRadius);
+    if(elements === null) continue; // tüm aynalar başarısız oldu, bir sonraki yarıçapla tekrar dene
+    const named = toPlaces(elements, false);
+    if(named.length){
+      clearMarkers();
+      named.forEach(p=>addMarker(p.lat, p.lng, p.name, '#F5A623'));
+      renderResultsList(named);
+      return;
+    }
+  }
+
+  // Son çare: isimli sonuç yoksa, isimsiz olanları da göster
+  if(elements && elements.length){
+    const unnamed = toPlaces(elements, true);
+    if(unnamed.length){
+      clearMarkers();
+      unnamed.forEach(p=>addMarker(p.lat, p.lng, p.name, '#F5A623'));
+      renderResultsList(unnamed);
+      return;
+    }
+  }
+
+  document.getElementById('results-hint').innerHTML = `<svg class="icon"><use href="#icon-pin"/></svg><span>${(usedRadius/1000).toFixed(0)} km içinde bu kategoride sonuç bulunamadı. Farklı bir bölgeye gidip tekrar dene.</span>`;
+  clearMarkers();
+}
+
+/* -------- Results list -------- */
+function buildAddress(tags){
+  if(!tags) return '';
+  const parts = [tags['addr:street'], tags['addr:housenumber'], tags['addr:district'] || tags['addr:suburb'], tags['addr:city']].filter(Boolean);
+  return parts.join(' ');
+}
+
+function renderResultsList(places){
+  document.getElementById('results-hint').style.display = 'none';
+  const list = document.getElementById('results-list');
+  list.innerHTML = '';
+  places.forEach(p=>{
+    const addr = p.addr || buildAddress(p.tags) || 'Adres bilgisi yok';
+    const chips = [];
+    if(p.category && CATEGORY_LABEL[p.category]) chips.push(CATEGORY_LABEL[p.category]);
+    if(p.tags && p.tags.opening_hours) chips.push(p.tags.opening_hours);
+    if(p.tags && p.tags.cuisine) chips.push(p.tags.cuisine);
+
+    const card = document.createElement('div');
+    card.className = 'place-card';
+    card.innerHTML = `
+      <div class="name">${p.name}</div>
+      <div class="addr">${addr}</div>
+      <div class="meta">${chips.map(c=>`<span class="tag-chip">${c}</span>`).join('')}</div>
+      <div class="card-actions">
+        <button class="mini-btn" data-action="focus"><svg class="icon"><use href="#icon-pin"/></svg>Haritada gör</button>
+        <button class="mini-btn" data-action="route"><svg class="icon"><use href="#icon-route"/></svg>Yol tarifi</button>
+        <button class="mini-btn" data-action="fav"><svg class="icon"><use href="#icon-star"/></svg>Favori</button>
+      </div>
+    `;
+    card.querySelector('[data-action="focus"]').addEventListener('click', ()=>{ map.setView([p.lat,p.lng], 17); });
+    card.querySelector('[data-action="route"]').addEventListener('click', ()=>{
+      selectedPlaceForRoute = { name:p.name, lat:p.lat, lng:p.lng };
+      document.getElementById('route-dest').value = p.name;
+      document.querySelector('.tab[data-tab="route"]').click();
+    });
+    card.querySelector('[data-action="fav"]').addEventListener('click', ()=>{
+      addFavorite({ name:p.name, addr, lat:p.lat, lng:p.lng, category:p.category });
+      toast('Favorilere eklendi.');
+    });
+    list.appendChild(card);
+  });
+}
+
+/* -------- Route (OSRM) -------- */
+document.querySelectorAll('.mode-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('.mode-btn').forEach(b=>b.classList.remove('active'));
+    btn.classList.add('active');
+    currentMode = btn.dataset.mode;
+  });
+});
+
+document.getElementById('use-selected-place').addEventListener('click', ()=>{
+  if(selectedPlaceForRoute){
+    document.getElementById('route-dest').value = selectedPlaceForRoute.name;
+    toast('Seçili yer hedefe eklendi.');
+  } else { toast('Önce bir yer seç.'); }
+});
+
+async function geocodeText(q){
+  const res = await fetch(`${NOMINATIM}/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=1`, { headers:{'Accept-Language':'tr'} });
+  const data = await res.json();
+  if(!data.length) return null;
+  return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
+}
+
+document.getElementById('calc-route-btn').addEventListener('click', async ()=>{
+  const originVal = document.getElementById('route-origin').value.trim();
+  const destVal = document.getElementById('route-dest').value.trim();
+  if(!destVal){ toast('Bir varış noktası gir.'); return; }
+
+  const btn = document.getElementById('calc-route-btn');
+  btn.disabled = true; btn.textContent = 'Hesaplanıyor...';
+
+  try{
+    let origin;
+    if(originVal){ origin = await geocodeText(originVal); if(!origin){ toast('Başlangıç konumu bulunamadı.'); return; } }
+    else if(userPos){ origin = userPos; }
+    else { toast('Başlangıç yok — konumunu bul ya da elle gir.'); return; }
+
+    let dest;
+    if(selectedPlaceForRoute && selectedPlaceForRoute.name === destVal){
+      dest = { lat: selectedPlaceForRoute.lat, lng: selectedPlaceForRoute.lng };
+    } else {
+      dest = await geocodeText(destVal);
+      if(!dest){ toast('Varış noktası bulunamadı.'); return; }
+    }
+
+    const url = `${ROUTERS[currentMode].url}${origin.lng},${origin.lat};${dest.lng},${dest.lat}?overview=full&geometries=geojson&steps=true`;
+    const res = await fetch(url);
+    const data = await res.json();
+    if(data.code !== 'Ok' || !data.routes.length){ toast('Rota bulunamadı.'); return; }
+
+    endJourney(true);
+    const route = data.routes[0];
+    const coords = route.geometry.coordinates.map(c=>[c[1], c[0]]);
+    window.lastRouteSteps = route.legs[0].steps;
+
+    routeCoordsFull = coords.slice();
+    routeCumDist = buildCumDist(routeCoordsFull);
+    routeTotalDist = route.distance;
+    routeTotalDuration = route.duration;
+    lastMatchedIdx = 0;
+
+    if(routeLine) map.removeLayer(routeLine);
+    routeLine = L.polyline(coords, { color:'#F5A623', weight:5, opacity:0.9 }).addTo(map);
+    map.fitBounds(routeLine.getBounds(), { padding:[40,40] });
+
+    const km = (route.distance/1000).toFixed(1);
+    const mins = Math.round(route.duration/60);
+    const durText = mins >= 60 ? `${Math.floor(mins/60)} sa ${mins%60} dk` : `${mins} dk`;
+
+    document.getElementById('route-duration').textContent = durText;
+    document.getElementById('route-distance').textContent = `${km} km`;
+    document.getElementById('route-summary').classList.add('show');
+  }catch(err){
+    toast('Rota servisine ulaşılamadı, birazdan tekrar dene.');
+  }finally{
+    btn.disabled = false;
+    btn.innerHTML = '<svg class="icon"><use href="#icon-route"/></svg>Rota Hesapla';
+  }
+});
+
+/* -------- Sesli Navigasyon (tarayıcı yerleşik Web Speech API — kütüphane/anahtar gerekmez) -------- */
+let navSteps = [], navStepIndex = 0, navWatchId = null, navActive = false;
+
+if('speechSynthesis' in window){
+  // Bazı tarayıcılarda ses listesi asenkron yükleniyor
+  window.speechSynthesis.onvoiceschanged = ()=>{};
+}
+
+function speak(text){
+  if(!('speechSynthesis' in window)){ toast('Tarayıcın sesli okumayı desteklemiyor.'); return; }
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'tr-TR';
+  u.rate = 1;
+  const voices = window.speechSynthesis.getVoices();
+  const trVoice = voices.find(v=>v.lang && v.lang.toLowerCase().startsWith('tr'));
+  if(trVoice) u.voice = trVoice;
+  window.speechSynthesis.speak(u);
+}
+
+function metersLabel(m){
+  if(m < 1000) return `${Math.round(m)} m`;
+  return `${(m/1000).toFixed(1)} km`;
+}
+
+function maneuverIcon(step){
+  const type = step.maneuver.type, modifier = step.maneuver.modifier;
+  if(type === 'arrive') return 'icon-flag';
+  if(type === 'roundabout' || type === 'rotary') return 'icon-roundabout';
+  if(type === 'depart') return 'icon-arrow-straight';
+  switch(modifier){
+    case 'left': return 'icon-arrow-left';
+    case 'right': return 'icon-arrow-right';
+    case 'slight left': return 'icon-arrow-slight-left';
+    case 'slight right': return 'icon-arrow-slight-right';
+    case 'sharp left': return 'icon-arrow-sharp-left';
+    case 'sharp right': return 'icon-arrow-sharp-right';
+    case 'uturn': return 'icon-arrow-uturn';
+    default: return 'icon-arrow-straight';
+  }
+}
+
+function instructionText(step){
+  const type = step.maneuver.type, modifier = step.maneuver.modifier;
+  const name = step.name && step.name.length ? step.name : '';
+  const distText = metersLabel(step.distance);
+  let phrase;
+  switch(type){
+    case 'depart': phrase = 'Yolculuğa başlıyoruz'; break;
+    case 'arrive': return 'Hedefinize ulaştınız';
+    case 'roundabout':
+    case 'rotary': phrase = `Ada kavşağına girin${step.maneuver.exit ? ', ' + step.maneuver.exit + '. çıkıştan çıkın' : ''}`; break;
+    case 'merge': phrase = 'Yola katılın'; break;
+    case 'fork': phrase = (modifier||'').includes('left') ? 'Ayrımda sol tarafı takip edin' : 'Ayrımda sağ tarafı takip edin'; break;
+    case 'end of road': phrase = (modifier||'').includes('left') ? 'Yol sonunda sola dönün' : 'Yol sonunda sağa dönün'; break;
+    case 'new name':
+    case 'continue': phrase = 'Yolu takip edin'; break;
+    default:
+      if(modifier === 'left') phrase = 'sola dönün';
+      else if(modifier === 'right') phrase = 'sağa dönün';
+      else if(modifier === 'slight left') phrase = 'hafif sola dönün';
+      else if(modifier === 'slight right') phrase = 'hafif sağa dönün';
+      else if(modifier === 'sharp left') phrase = 'keskin sola dönün';
+      else if(modifier === 'sharp right') phrase = 'keskin sağa dönün';
+      else if(modifier === 'uturn') phrase = 'U dönüşü yapın';
+      else phrase = 'düz devam edin';
+  }
+  if(name) phrase += `, ${name}`;
+  return `${distText} sonra ${phrase}`;
+}
+
+function shortPhrase(step){
+  const type = step.maneuver.type, modifier = step.maneuver.modifier;
+  if(type === 'arrive') return 'hedefinize ulaşıyorsunuz';
+  if(type === 'roundabout' || type === 'rotary') return 'ada kavşağına girin';
+  if(type === 'merge') return 'yola katılın';
+  switch(modifier){
+    case 'left': return 'sola dönün';
+    case 'right': return 'sağa dönün';
+    case 'slight left': return 'hafif sola dönün';
+    case 'slight right': return 'hafif sağa dönün';
+    case 'sharp left': return 'keskin sola dönün';
+    case 'sharp right': return 'keskin sağa dönün';
+    case 'uturn': return 'U dönüşü yapın';
+    default: return 'düz devam edin';
+  }
+}
+
+/* -------- Google Maps benzeri katmanlı sesli uyarılar: 300m / 100m / şimdi -------- */
+function checkVoiceAnnouncements(stepIndex, distToManeuver, step){
+  const thresholds = [300, 100, 30];
+  thresholds.forEach(t=>{
+    if(step.distance <= t + 20) return; // adım bu eşik için çok kısaysa atla (çift/karmaşık anonsu önler)
+    const key = `${stepIndex}_${t}`;
+    if(distToManeuver <= t && !announcedFlags[key]){
+      announcedFlags[key] = true;
+      speak(t === 30 ? `Şimdi ${shortPhrase(step)}` : `${t} metre sonra ${shortPhrase(step)}`);
+    }
+  });
+}
+
+function updateNavBanner(){
+  const step = navSteps[navStepIndex];
+  document.getElementById('nav-instruction').textContent = instructionText(step);
+  document.getElementById('nav-maneuver-svg').innerHTML = `<use href="#${maneuverIcon(step)}"/>`;
+  const loc = step.maneuver.location;
+  const dist = userPos ? haversine(userPos.lat, userPos.lng, loc[1], loc[0]) * 1000 : step.distance;
+  document.getElementById('nav-distance').textContent = `${metersLabel(dist)} sonra`;
+  updateNavRemaining();
+}
+
+function updateNavRemaining(){
+  // Kaba tahmin: henüz GPS eşlemesi yokken (yolculuk daha yeni başlarken) adım toplamlarını kullan.
+  let remDist = 0, remTime = 0;
+  for(let i=navStepIndex;i<navSteps.length;i++){ remDist += navSteps[i].distance; remTime += navSteps[i].duration; }
+  updateNavRemainingPrecise(remDist, remTime);
+}
+
+/* -------- Rota üzerine eşlenen gerçek konuma göre kalan mesafe/süreyi yazdırır -------- */
+function updateNavRemainingPrecise(distMeters, timeSeconds){
+  document.getElementById('nav-remaining-dist').textContent = metersLabel(Math.max(0,distMeters));
+  const mins = Math.round(Math.max(0,timeSeconds)/60);
+  document.getElementById('nav-remaining-time').textContent = mins >= 60 ? `${Math.floor(mins/60)} sa ${mins%60} dk` : `${mins} dk`;
+}
+
+function onNavPosition(pos){
+  const lat = pos.coords.latitude, lng = pos.coords.longitude;
+  const prevPos = userPos;
+  userPos = { lat, lng };
+
+  if(userMarker) map.removeLayer(userMarker);
+  userMarker = L.marker([lat,lng], { icon: L.divIcon({ className:'', html:'<div class="user-dot"></div>', iconSize:[16,16], iconAnchor:[8,8] }) }).addTo(map);
+
+  if(!navActive || navStepIndex >= navSteps.length){
+    map.setView([lat,lng], 17);
+    return;
+  }
+
+  /* -------- Yön (bearing): önce cihazın GPS yönü, yoksa hareket yönü, o da yoksa son bilinen yön -------- */
+  let heading = (typeof pos.coords.heading === 'number' && !isNaN(pos.coords.heading)) ? pos.coords.heading : null;
+  if(heading === null && prevPos){
+    const moveDist = haversine(prevPos.lat, prevPos.lng, lat, lng) * 1000;
+    if(moveDist > 2) heading = bearingBetween(prevPos.lat, prevPos.lng, lat, lng);
+  }
+  if(heading === null) heading = lastHeading;
+  heading = smoothAngle(heading, lastHeading, 0.4);
+  lastHeading = heading;
+
+  /* -------- Google Maps benzeri: harita, gidiş yönü hep yukarı bakacak şekilde döner, düz konumdayız -------- */
+  document.getElementById('map').style.setProperty('--map-bearing', `${-heading}deg`);
+  const mapWrapEl = document.querySelector('.map-wrap');
+  if(!mapWrapEl.classList.contains('nav-rotate')){
+    mapWrapEl.classList.add('nav-rotate');
+    setTimeout(()=>{ if(map) map.invalidateSize(); }, 60);
+  }
+  map.setView([lat, lng], 18, { animate:true });
+
+  /* -------- Rota üzerine eşleme: geçilen sarı çizgiyi geride bırakıp siler, kalan mesafeyi hassas hesaplar -------- */
+  const match = matchToRoute(lat, lng);
+  if(match){
+    lastMatchedIdx = Math.max(lastMatchedIdx, match.idx);
+    if(routeLine){
+      const remainingCoords = [[lat,lng], ...routeCoordsFull.slice(lastMatchedIdx + 1)];
+      routeLine.setLatLngs(remainingCoords);
+    }
+    const remainingDist = Math.max(0, routeTotalDist - match.cumDist);
+    const avgSpeed = routeTotalDist / Math.max(1, routeTotalDuration); // m/sn (rota geneli ortalama hız)
+    const remainingTime = remainingDist / Math.max(0.3, avgSpeed);
+    updateNavRemainingPrecise(remainingDist, remainingTime);
+  }
+
+  const step = navSteps[navStepIndex];
+  const loc = step.maneuver.location;
+  const dist = haversine(lat, lng, loc[1], loc[0]) * 1000;
+  document.getElementById('nav-distance').textContent = `${metersLabel(dist)} sonra`;
+  checkVoiceAnnouncements(navStepIndex, dist, step);
+
+  if(dist < 35){
+    navStepIndex++;
+    if(navStepIndex >= navSteps.length){
+      document.getElementById('nav-instruction').textContent = 'Hedefinize ulaştınız';
+      document.getElementById('nav-maneuver-svg').innerHTML = `<use href="#icon-flag"/>`;
+      document.getElementById('nav-distance').textContent = 'Varış tamamlandı';
+      if(routeLine) routeLine.setLatLngs([[lat,lng]]);
+      speak('Hedefinize ulaştınız.');
+      setTimeout(()=>endJourney(true), 4000);
+      return;
+    }
+    updateNavBanner();
+    speak(instructionText(navSteps[navStepIndex]));
+  }
+}
+
+function startJourney(){
+  if(!window.lastRouteSteps || !window.lastRouteSteps.length){ toast('Önce bir rota hesapla.'); return; }
+  if(!navigator.geolocation){ toast('Tarayıcın konum servisini desteklemiyor.'); return; }
+  navSteps = window.lastRouteSteps;
+  navStepIndex = 0;
+  navActive = true;
+  lastMatchedIdx = 0;
+  lastHeading = 0;
+  announcedFlags = {};
+  if(routeLine && routeCoordsFull.length) routeLine.setLatLngs(routeCoordsFull); // önceki yolculuktan kalan kısaltmayı sıfırla
+  document.getElementById('nav-banner').classList.add('show');
+  updateNavBanner();
+  speak(instructionText(navSteps[0]));
+  if(navWatchId) navigator.geolocation.clearWatch(navWatchId);
+  navWatchId = navigator.geolocation.watchPosition(onNavPosition, ()=>toast('Konum sinyali alınamadı.'), { enableHighAccuracy:true, maximumAge:1000, timeout:15000 });
+  toast('Yolculuk başladı — sesli yönlendirme aktif.');
+}
+
+function endJourney(silent){
+  navActive = false;
+  if(navWatchId){ navigator.geolocation.clearWatch(navWatchId); navWatchId = null; }
+  document.getElementById('nav-banner').classList.remove('show');
+  if('speechSynthesis' in window) window.speechSynthesis.cancel();
+
+  // Haritayı yavaşça kuzey-yukarı (0°) konuma döndürüp döndürme modundan çık
+  const mapEl = document.getElementById('map');
+  const wrap = document.querySelector('.map-wrap');
+  if(mapEl) mapEl.style.setProperty('--map-bearing', '0deg');
+  setTimeout(()=>{
+    if(wrap) wrap.classList.remove('nav-rotate');
+    if(map) map.invalidateSize();
+  }, 380);
+
+  if(routeLine && routeCoordsFull.length) routeLine.setLatLngs(routeCoordsFull); // sarı çizgiyi tam haline geri getir
+  lastMatchedIdx = 0;
+  announcedFlags = {};
+
+  if(!silent) toast('Yolculuk sona erdi.');
+}
+
+document.getElementById('start-journey-btn').addEventListener('click', startJourney);
+document.getElementById('nav-stop-btn').addEventListener('click', ()=>endJourney(false));
+
+/* -------- Favorites -------- */
+function getFavs(){ try{ return JSON.parse(localStorage.getItem(FAV_KEY)) || []; }catch(e){ return []; } }
+function saveFavs(f){ localStorage.setItem(FAV_KEY, JSON.stringify(f)); }
+function addFavorite(p){
+  const favs = getFavs();
+  const id = `${p.lat.toFixed(5)}_${p.lng.toFixed(5)}`;
+  if(favs.some(f=>f.id === id)) return;
+  favs.unshift({ id, name:p.name, addr:p.addr, lat:p.lat, lng:p.lng, category:p.category });
+  saveFavs(favs);
+}
+function removeFavorite(id){ saveFavs(getFavs().filter(f=>f.id!==id)); renderFavs(); }
+function renderFavs(){
+  const list = document.getElementById('favs-list');
+  const favs = getFavs();
+  if(!favs.length){
+    list.innerHTML = `<div class="fav-empty">Henüz favori yok.<br>Sonuçlardan "Favori" ile ekleyebilirsin.</div>`;
+    return;
+  }
+  list.innerHTML = '';
+  favs.forEach(f=>{
+    const chip = f.category && CATEGORY_LABEL[f.category] ? `<span class="tag-chip">${CATEGORY_LABEL[f.category]}</span>` : '';
+    const card = document.createElement('div');
+    card.className = 'place-card';
+    card.innerHTML = `
+      <div class="name">${f.name}</div>
+      <div class="addr">${f.addr || ''}</div>
+      <div class="meta">${chip}</div>
+      <div class="card-actions">
+        <button class="mini-btn" data-action="goto"><svg class="icon"><use href="#icon-pin"/></svg>Haritada gör</button>
+        <button class="mini-btn" data-action="route"><svg class="icon"><use href="#icon-route"/></svg>Yol tarifi</button>
+        <button class="mini-btn" data-action="remove"><svg class="icon"><use href="#icon-trash"/></svg>Kaldır</button>
+      </div>
+    `;
+    card.querySelector('[data-action="goto"]').addEventListener('click', ()=>map.setView([f.lat,f.lng], 17));
+    card.querySelector('[data-action="route"]').addEventListener('click', ()=>{
+      selectedPlaceForRoute = { name:f.name, lat:f.lat, lng:f.lng };
+      document.getElementById('route-dest').value = f.name;
+      document.querySelector('.tab[data-tab="route"]').click();
+    });
+    card.querySelector('[data-action="remove"]').addEventListener('click', ()=>removeFavorite(f.id));
+    list.appendChild(card);
+  });
+}
+
+/* -------- Sidebar genişliği: sürükleyerek büyütme/küçültme (masaüstü) -------- */
+const SIDEBAR_WIDTH_KEY = 'atlas_map_sidebar_width';
+const resizer = document.getElementById('resizer');
+const MIN_SIDEBAR = 300, MAX_SIDEBAR = 640;
+
+(function initSidebarWidth(){
+  const saved = parseInt(localStorage.getItem(SIDEBAR_WIDTH_KEY), 10);
+  if(saved && saved >= MIN_SIDEBAR && saved <= MAX_SIDEBAR){
+    document.documentElement.style.setProperty('--sidebar-width', saved + 'px');
+  }
+})();
+
+let isResizing = false;
+resizer.addEventListener('mousedown', (e)=>{
+  if(window.innerWidth <= 820) return; // mobilde devre dışı
+  isResizing = true;
+  document.body.classList.add('resizing');
+  e.preventDefault();
+});
+document.addEventListener('mousemove', (e)=>{
+  if(!isResizing) return;
+  let w = e.clientX;
+  w = Math.max(MIN_SIDEBAR, Math.min(MAX_SIDEBAR, w));
+  document.documentElement.style.setProperty('--sidebar-width', w + 'px');
+  if(map) map.invalidateSize();
+});
+document.addEventListener('mouseup', ()=>{
+  if(!isResizing) return;
+  isResizing = false;
+  document.body.classList.remove('resizing');
+  const current = getComputedStyle(document.documentElement).getPropertyValue('--sidebar-width').trim();
+  localStorage.setItem(SIDEBAR_WIDTH_KEY, parseInt(current, 10));
+  if(map) map.invalidateSize();
+});
+
+/* -------- Boot -------- */
+initMap();
+</script>
+</body>
+</html>
