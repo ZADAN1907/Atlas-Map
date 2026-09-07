@@ -1191,9 +1191,10 @@ function placePinIcon(color){
 /* -------- Geolocation -------- */
 function tryLocateUser(silent){
   if(!navigator.geolocation){ if(!silent) toast('Tarayıcın konum servisini desteklemiyor.'); return; }
+  let bestAccuracy = Infinity;
   const applyPos = (pos)=>{
     userPos = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-    map.setView([userPos.lat, userPos.lng], 15);
+    map.setView([userPos.lat, userPos.lng], 16);
     if(userMarker) map.removeLayer(userMarker);
     userMarker = L.marker([userPos.lat, userPos.lng], {
       icon: L.divIcon({ className:'', html:'<div class="user-dot"></div>', iconSize:[16,16], iconAnchor:[8,8] })
@@ -1202,22 +1203,31 @@ function tryLocateUser(silent){
   // enableHighAccuracy: GPS'i zorlar; kapalıyken tarayıcı IP/ağ tabanlı konum kullanır,
   // bu da kırsalda operatörün santral konumunu (örn. Ankara) gösterebilir.
   navigator.geolocation.getCurrentPosition(
-    applyPos,
+    (pos)=>{ bestAccuracy = pos.coords.accuracy; applyPos(pos); },
     ()=>{ if(!silent) toast('Konum alınamadı — tarayıcı izinlerini kontrol et.'); },
     { enableHighAccuracy:true, timeout:20000, maximumAge:0 }
   );
-  // GPS ilk sinyali yakalayana kadar ikinci, daha kesin bir okuma ile konumu tazele —
-  // ilk isabetli sonuçtan sonra kendini durdurur (pil tüketmesin, navigasyonla çakışmasın)
+  // GPS ilk okuma genelde en kötü doğruluğa sahiptir (ör. 500-1000m); telefon birkaç
+  // saniye içinde uydu kilidini iyileştirdikçe daha isabetli okumalar gelir. Bu yüzden
+  // tek okumada durmuyoruz — 12 saniye boyunca izliyor, sadece önceki okumadan daha
+  // isabetli (accuracy değeri daha düşük) her yeni sonucu uyguluyoruz.
   if(window.__locWatchId) navigator.geolocation.clearWatch(window.__locWatchId);
   window.__locWatchId = navigator.geolocation.watchPosition(
     (pos)=>{
-      applyPos(pos);
-      navigator.geolocation.clearWatch(window.__locWatchId);
-      window.__locWatchId = null;
+      if(pos.coords.accuracy <= bestAccuracy){
+        bestAccuracy = pos.coords.accuracy;
+        applyPos(pos);
+      }
     },
     ()=>{},
     { enableHighAccuracy:true, timeout:20000, maximumAge:0 }
   );
+  setTimeout(()=>{
+    if(window.__locWatchId){
+      navigator.geolocation.clearWatch(window.__locWatchId);
+      window.__locWatchId = null;
+    }
+  }, 12000);
 }
 document.getElementById('locate-btn').addEventListener('click', ()=>tryLocateUser(false));
 document.getElementById('zoom-in-btn').addEventListener('click', ()=>map.zoomIn());
@@ -1348,6 +1358,24 @@ async function runNearbySearch(type){
 
   async function queryMirrors(radius){
     const query = buildQuery(radius);
+    // Önce kendi sunucu-taraflı proxy'imiz (CORS'a tabi değil, en güvenilir yol)
+    try{
+      const ctrl = new AbortController();
+      const timer = setTimeout(()=>ctrl.abort(), 12000);
+      const res = await fetch('/api/overpass', {
+        method:'POST',
+        headers: { 'Content-Type':'application/json' },
+        body: JSON.stringify({ query }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if(res.ok){
+        const data = await res.json();
+        if(data && Array.isArray(data.elements)) return data.elements;
+      }
+    }catch(err){ /* proxy yoksa veya başarısızsa doğrudan aynalara düş */ }
+
+    // Yedek: doğrudan tarayıcıdan aynalara dene (proxy deploy edilmemişse)
     for(const base of OVERPASS_MIRRORS){
       const ctrl = new AbortController();
       const timer = setTimeout(()=>ctrl.abort(), 8000);
@@ -1363,19 +1391,6 @@ async function runNearbySearch(type){
         const data = await res.json();
         if(data && Array.isArray(data.elements)) return data.elements;
       }catch(err){ clearTimeout(timer); /* bu ayna yanıt vermedi (CORS/timeout/hata), sıradakine geç */ }
-    }
-    // Son çare: tüm aynalar direkt olarak engellendiyse (CORS/406/rate-limit), bir CORS proxy üzerinden dene
-    for(const base of OVERPASS_MIRRORS){
-      const ctrl = new AbortController();
-      const timer = setTimeout(()=>ctrl.abort(), 9000);
-      try{
-        const proxied = 'https://corsproxy.io/?url=' + encodeURIComponent(base + '?data=' + encodeURIComponent(query));
-        const res = await fetch(proxied, { signal: ctrl.signal });
-        clearTimeout(timer);
-        if(!res.ok) continue;
-        const data = await res.json();
-        if(data && Array.isArray(data.elements)) return data.elements;
-      }catch(err){ clearTimeout(timer); }
     }
     return null;
   }
