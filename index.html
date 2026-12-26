@@ -2093,7 +2093,7 @@ async function pickPlace(item){
   near.slice(0,25).forEach(p=>addMarker(p.lat,p.lng,'<b>'+p.name+'</b><br>'+(p.label||''), '#4C8DFF'));
   renderResultsList([main, ...near.slice(0,25).map(placeToCard)]);
   const hdr = document.createElement('div');
-  hdr.className = 'results-hint'; hdr.style.cssText='display:flex;padding:8px 4px;font-weight:600';
+  hdr.className = 'results-hint'; hdr.style.cssText='display:flex;padding:14px 2px 4px;font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim);font-family:\'IBM Plex Mono\',monospace';
   hdr.textContent = 'Bu noktanın yanındaki dükkanlar ve yerler';
   const list = document.getElementById('results-list');
   if(list.children[1]) list.insertBefore(hdr, list.children[1]);
@@ -2163,7 +2163,7 @@ const bannerTop = document.querySelector('.nav-banner-top');
 const muteBtn = document.createElement('div'); muteBtn.className='v3-btn'; muteBtn.title='Sesi aç/kapat'; muteBtn.innerHTML='<svg class="icon" style="width:16px;height:16px"><use href="#icon-volume"/></svg>';
 bannerTop.insertBefore(muteBtn, $('nav-stop-btn'));
 const stats = document.createElement('div'); stats.className='v3-stats';
-stats.innerHTML = 'Hız: <b id="v3-speed">0</b> km/sa&nbsp;<span>Varış: <b id="v3-eta">—</b></span>';
+stats.innerHTML = '<span>Hız: <b id="v3-speed">0</b> km/sa</span><span>Varış: <b id="v3-eta">—</b></span>';
 document.querySelector('.nav-progress').after(stats);
 const mic = document.createElement('div'); mic.className='fab v3-mic'; mic.id='v3-mic'; mic.title='Sesli asistan';
 mic.innerHTML='<svg class="icon" viewBox="0 0 24 24" style="stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>';
