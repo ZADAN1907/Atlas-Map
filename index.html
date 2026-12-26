@@ -977,7 +977,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
     <div class="panel" id="panel-results">
       <div class="hint" id="results-hint">
         <svg class="icon"><use href="#icon-pin"/></svg>
-        <span>Bir yer arayın ya da yukarıdan bir <b>kategori</b> seçin — haritanın merkezine en yakın gerçek OpenStreetMap sonuçları burada listelenecek.</span>
+        <span>Bir yer arayın ya da yukarıdan bir <b>kategori</b> seçin — haritanın merkezine en yakın yerler burada listelenecek.</span>
       </div>
       <div id="results-list"></div>
     </div>
@@ -1874,6 +1874,230 @@ document.addEventListener('mouseup', ()=>{
 
 /* -------- Boot -------- */
 initMap();
+</script>
+<script>
+/* ===== Atlas v2: daha doğru arama, tam adres, yakındaki dükkanlar ===== */
+const clean = s => String(s==null?'':s).replace(/[<>&"]/g,' ').replace(/\s+/g,' ').trim();
+const fmtDist = km => km < 1 ? Math.round(km*1000)+' m' : km.toFixed(1)+' km';
+
+async function overpassQuery(q){
+  for(const url of OVERPASS_MIRRORS){
+    const ctrl = new AbortController();
+    const t = setTimeout(()=>ctrl.abort(), 14000);
+    try{
+      const res = await fetch(url, { method:'POST', body:'data='+encodeURIComponent(q), headers:{'Content-Type':'application/x-www-form-urlencoded'}, signal:ctrl.signal });
+      clearTimeout(t);
+      if(!res.ok) continue;
+      const data = await res.json();
+      if(data && Array.isArray(data.elements)) return data.elements;
+    }catch(e){ clearTimeout(t); }
+  }
+  return null;
+}
+
+function tagAddress(t){
+  if(!t) return '';
+  const street = [t['addr:street'], t['addr:housenumber'] ? 'No: '+t['addr:housenumber'] : ''].filter(Boolean).join(' ');
+  const area = [t['addr:neighbourhood']||t['addr:quarter'], t['addr:suburb'], t['addr:district'], t['addr:city']||t['addr:town']||t['addr:village'], t['addr:postcode']].filter(Boolean);
+  const full = t['addr:full'];
+  return clean([street, ...area].filter(Boolean).join(', ') || full || '');
+}
+
+function shopLabel(t){
+  const m = {supermarket:'Market',convenience:'Bakkal / Market',bakery:'Fırın',clothes:'Giyim',shoes:'Ayakkabı',electronics:'Elektronik',mobile_phone:'Telefoncu',hairdresser:'Kuaför',butcher:'Kasap',greengrocer:'Manav',jewelry:'Kuyumcu',books:'Kitapçı',florist:'Çiçekçi',mall:'AVM',kiosk:'Büfe',optician:'Gözlükçü',car_repair:'Oto tamir',furniture:'Mobilya',hardware:'Hırdavat',cosmetics:'Kozmetik',confectionery:'Şekerci',pastry:'Pastane',tobacco:'Tekel',stationery:'Kırtasiye',pet:'Evcil hayvan',sports:'Spor',gift:'Hediyelik',variety_store:'Çok amaçlı mağaza',department_store:'Mağaza',beauty:'Güzellik'};
+  const a = {restaurant:'Restoran',fast_food:'Fast food',cafe:'Kafe',pharmacy:'Eczane',bank:'Banka',atm:'ATM',fuel:'Benzinlik',parking:'Otopark',hospital:'Hastane',clinic:'Klinik',dentist:'Diş hekimi',doctors:'Doktor',bar:'Bar',pub:'Pub',cinema:'Sinema',school:'Okul',place_of_worship:'İbadethane',post_office:'PTT',marketplace:'Pazar',police:'Karakol',toilets:'Tuvalet',ice_cream:'Dondurma'};
+  if(t.shop) return m[t.shop] || 'Dükkan';
+  if(t.amenity) return a[t.amenity] || 'Yer';
+  if(t.tourism) return 'Turizm';
+  if(t.office) return 'Ofis';
+  if(t.craft) return 'Esnaf';
+  return '';
+}
+
+function elToPlace(el, lat, lng, cat){
+  const t = el.tags || {};
+  const plat = el.lat != null ? el.lat : (el.center && el.center.lat);
+  const plng = el.lon != null ? el.lon : (el.center && el.center.lon);
+  if(plat == null || plng == null) return null;
+  const name = clean(t.name || t['name:tr'] || t.brand || t.operator || '');
+  const d = haversine(lat, lng, plat, plng);
+  return { name, lat:plat, lng:plng, category:cat, dist:d, osmId:el.type+el.id,
+    tags: Object.assign({}, t, { name }),
+    label: shopLabel(t),
+    addrText: tagAddress(t),
+    phone: clean(t.phone || t['contact:phone'] || '') };
+}
+
+function placeToCard(p){
+  const parts = [fmtDist(p.dist)];
+  if(p.label && !CATEGORY_LABEL[p.category]) parts.push(p.label);
+  const a = p.addrText || 'Adres kayıtlı değil — "Haritada gör"e basınca bulunur';
+  parts.push(a);
+  if(p.phone) parts.push('Tel: '+p.phone);
+  return { name:p.name, lat:p.lat, lng:p.lng, category:p.category, tags:p.tags, addr:parts.join(' · '), needAddr:!p.addrText };
+}
+
+const CAT_FILTER = {
+  restaurant:  '["amenity"~"^(restaurant|fast_food|food_court)$"]',
+  cafe:        '["amenity"~"^(cafe|ice_cream)$"]',
+  pharmacy:    '["amenity"="pharmacy"]',
+  supermarket: '["shop"~"^(supermarket|convenience|greengrocer|mall|department_store)$"]',
+  parking:     '["amenity"="parking"]',
+  fuel:        '["amenity"="fuel"]',
+  atm:         '["amenity"~"^(atm|bank)$"]',
+  hospital:    '["amenity"~"^(hospital|clinic)$"]'
+};
+
+async function runNearbySearch(type){
+  const center = userPos || map.getCenter();
+  const lat = center.lat, lng = center.lng;
+  const hint = document.getElementById('results-hint');
+  hint.style.display = 'flex';
+  hint.innerHTML = '<svg class="icon"><use href="#icon-search"/></svg><span>Aranıyor...</span>';
+  document.getElementById('results-list').innerHTML = '';
+  const steps = [1200, 3500, 9000];
+  let best = [];
+  for(let i=0;i<steps.length;i++){
+    const r = steps[i];
+    if(i>0) hint.innerHTML = '<svg class="icon"><use href="#icon-search"/></svg><span>Yakında az çıktı, alan genişletiliyor ('+(r/1000)+' km)...</span>';
+    const q = `[out:json][timeout:25];nwr${CAT_FILTER[type]}(around:${r},${lat},${lng});out center tags 120;`;
+    const els = await overpassQuery(q);
+    if(!els) continue;
+    const places = els.map(e=>elToPlace(e,lat,lng,type)).filter(p=>p && (p.name || p.addrText)).map(p=>{ if(!p.name) p.name='İsimsiz '+(CATEGORY_LABEL[type]||''); return p; });
+    // aynı adlı + çok yakın kopyaları ele
+    const seen = new Set(); const uniq = [];
+    places.sort((a,b)=>a.dist-b.dist).forEach(p=>{ const k=p.name+Math.round(p.lat*2000)+Math.round(p.lng*2000); if(!seen.has(k)){ seen.add(k); uniq.push(p); } });
+    if(uniq.length > best.length) best = uniq;
+    if(best.length >= 10) break;
+  }
+  if(!best.length){
+    hint.innerHTML = '<svg class="icon"><use href="#icon-pin"/></svg><span>9 km içinde bu kategoride kayıt bulunamadı. Farklı bir bölgeye gidip tekrar dene.</span>';
+    clearMarkers(); return;
+  }
+  best = best.slice(0, 40);
+  clearMarkers();
+  best.forEach(p=>addMarker(p.lat, p.lng, p.name, '#F5A623'));
+  renderResultsList(best.map(placeToCard));
+  attachAddrLookup();
+}
+
+/* "Haritada gör" -> adres kayıtlı değilse tam adresi koordinattan bul */
+const revCache = {};
+async function reverseAddress(lat, lng){
+  const k = lat.toFixed(5)+','+lng.toFixed(5);
+  if(revCache[k]) return revCache[k];
+  try{
+    const res = await fetch(`${NOMINATIM}/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1&accept-language=tr`);
+    const d = await res.json();
+    const a = d.address || {};
+    const road = [a.road||a.pedestrian||a.footway, a.house_number ? 'No: '+a.house_number : ''].filter(Boolean).join(' ');
+    const area = [a.neighbourhood||a.quarter, a.suburb, a.city_district||a.district, a.city||a.town||a.village||a.county, a.postcode].filter(Boolean);
+    const txt = clean([road, ...area].filter(Boolean).join(', ') || d.display_name || '');
+    revCache[k] = txt; return txt;
+  }catch(e){ return ''; }
+}
+function attachAddrLookup(){
+  document.querySelectorAll('#results-list .place-card').forEach(card=>{
+    const btn = card.querySelector('[data-action="focus"]');
+    if(!btn || btn.dataset.rev) return; btn.dataset.rev = 1;
+    btn.addEventListener('click', async ()=>{
+      const addrEl = card.querySelector('.addr');
+      if(!addrEl || !/kayıtlı değil/.test(addrEl.textContent)) return;
+      const found = card.dataset.revDone ? '' : await reverseAddress(card._lat, card._lng);
+      card.dataset.revDone = 1;
+      if(found) addrEl.textContent = addrEl.textContent.replace(/Adres kayıtlı değil[^·]*$/, found);
+    });
+  });
+}
+/* kart -> koordinat bağla (renderResultsList sonrası) */
+const _origRender = renderResultsList;
+renderResultsList = function(places){
+  _origRender(places);
+  document.querySelectorAll('#results-list .place-card').forEach((c,i)=>{ if(places[i]){ c._lat = places[i].lat; c._lng = places[i].lng; } });
+  attachAddrLookup();
+};
+
+/* ---- Arama önerileri: Nominatim + Photon birlikte, düzgün adres ---- */
+function nomLabel(it){
+  const a = it.address || {};
+  const nm = clean(it.name || a.amenity || a.shop || a.tourism || a.building || '');
+  const road = [a.road||a.pedestrian, a.house_number ? 'No: '+a.house_number : ''].filter(Boolean).join(' ');
+  const area = [a.neighbourhood||a.suburb, a.city_district||a.district, a.city||a.town||a.village||a.county, a.state].filter(Boolean);
+  const head = nm || road || (it.display_name||'').split(',')[0];
+  const rest = [nm && road ? road : '', ...area].filter(Boolean).join(', ');
+  return { title: clean(head), sub: clean(rest || it.display_name) };
+}
+async function fetchSuggestions(q){
+  const mySeq = (fetchSuggestions.seq = (fetchSuggestions.seq||0)+1);
+  try{
+    const c = map.getCenter();
+    const nomUrl = `${NOMINATIM}/search?format=jsonv2&q=${encodeURIComponent(q)}&limit=8&addressdetails=1&dedupe=1&accept-language=tr&viewbox=${c.lng-0.5},${c.lat+0.5},${c.lng+0.5},${c.lat-0.5}`;
+    const phoUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=${c.lat}&lon=${c.lng}&limit=8`;
+    const [nom, pho] = await Promise.all([
+      fetch(nomUrl).then(r=>r.json()).catch(()=>[]),
+      fetch(phoUrl).then(r=>r.json()).catch(()=>({features:[]}))
+    ]);
+    if(mySeq !== fetchSuggestions.seq) return;
+    const items = [];
+    const near = (la,lo)=>items.some(x=>Math.abs(x.lat-la)<0.0003 && Math.abs(x.lng-lo)<0.0003);
+    nom.forEach(it=>{ const l = nomLabel(it); items.push({ lat:+it.lat, lng:+it.lon, title:l.title, sub:l.sub, type:it.type, bb:it.boundingbox }); });
+    (pho.features||[]).forEach(f=>{
+      const p = f.properties||{}, g = f.geometry&&f.geometry.coordinates; if(!g) return;
+      if(near(g[1],g[0])) return;
+      const road = [p.street, p.housenumber ? 'No: '+p.housenumber : ''].filter(Boolean).join(' ');
+      const sub = [road, p.district||p.locality, p.city, p.state].filter(Boolean).join(', ');
+      items.push({ lat:g[1], lng:g[0], title:clean(p.name||road||p.city||''), sub:clean(sub), type:p.osm_value });
+    });
+    renderSuggestions2(items.filter(x=>x.title).slice(0,10));
+  }catch(err){
+    toast('Arama servisine ulaşılamadı.');
+  }finally{
+    document.getElementById('search-spinner').classList.remove('show');
+  }
+}
+function renderSuggestions2(items){
+  if(!items.length){ suggestList.classList.remove('show'); return; }
+  suggestList.innerHTML = '';
+  items.forEach(item=>{
+    const row = document.createElement('div');
+    row.className = 'suggest-item';
+    row.innerHTML = `<svg class="icon"><use href="#icon-pin"/></svg><span><b>${item.title}</b><br><small style="opacity:.7">${item.sub}</small></span>`;
+    row.addEventListener('click', ()=>pickPlace(item));
+    suggestList.appendChild(row);
+  });
+  suggestList.classList.add('show');
+}
+async function pickPlace(item){
+  const {lat, lng} = item;
+  clearMarkers();
+  const isArea = /^(city|town|village|suburb|administrative|state|county|neighbourhood|district|region|country)$/.test(item.type||'');
+  if(item.bb && isArea){ map.fitBounds([[+item.bb[0],+item.bb[2]],[+item.bb[1],+item.bb[3]]]); }
+  else map.setView([lat,lng], 18);
+  const full = item.title + (item.sub ? ', '+item.sub : '');
+  addMarker(lat, lng, '<b>'+item.title+'</b><br>'+item.sub, '#F5A623').openPopup();
+  selectedPlaceForRoute = { name:item.title, lat, lng };
+  searchInput.value = item.title;
+  suggestList.classList.remove('show');
+  document.querySelectorAll('.cat-btn').forEach(b=>b.classList.remove('active'));
+  const main = { name:item.title, addr:item.sub || full, lat, lng, category:item.type || 'Konum', tags:{} };
+  renderResultsList([main]);
+  document.querySelector('.tab[data-tab="results"]').click();
+  // yakındaki dükkanlar / yerler (150 m)
+  const els = await overpassQuery(`[out:json][timeout:20];(nwr["shop"](around:150,${lat},${lng});nwr["amenity"~"^(restaurant|fast_food|cafe|pharmacy|bank|atm|bar|fuel|clinic|dentist|marketplace|cinema|post_office)$"](around:150,${lat},${lng}););out center tags 80;`);
+  if(!els) return;
+  const seen = new Set(); const near = [];
+  els.map(e=>elToPlace(e,lat,lng,'')).filter(p=>p && p.name && p.dist>0.005).sort((a,b)=>a.dist-b.dist).forEach(p=>{
+    const k=p.name+Math.round(p.lat*3000)+Math.round(p.lng*3000); if(seen.has(k)) return; seen.add(k); near.push(p);
+  });
+  if(!near.length) return;
+  near.slice(0,25).forEach(p=>addMarker(p.lat,p.lng,'<b>'+p.name+'</b><br>'+(p.label||''), '#4C8DFF'));
+  renderResultsList([main, ...near.slice(0,25).map(placeToCard)]);
+  const hdr = document.createElement('div');
+  hdr.className = 'results-hint'; hdr.style.cssText='display:flex;padding:8px 4px;font-weight:600';
+  hdr.textContent = 'Bu noktanın yanındaki dükkanlar ve yerler';
+  const list = document.getElementById('results-list');
+  if(list.children[1]) list.insertBefore(hdr, list.children[1]);
+}
 </script>
 </body>
 </html>
